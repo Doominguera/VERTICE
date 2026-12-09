@@ -1,5 +1,8 @@
 name: VERTICE AUTOPILOT
 on:
+  push:
+    branches: [main]
+    paths: ['autopilot/**', '.github/workflows/autopilot.yml']
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * *'
@@ -13,8 +16,18 @@ concurrency:
   group: vertice-autopilot
   cancel-in-progress: false
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m py_compile autopilot/engine.py
+      - run: AUTOPILOT_ENABLED=false python3 autopilot/engine.py
   advisory:
-    if: vars.AUTOPILOT_ENABLED == 'true'
+    needs: validate
+    if: vars.AUTOPILOT_ENABLED == 'true' && github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
