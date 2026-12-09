@@ -1,0 +1,47 @@
+name: VERTICE Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vertice-pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify credentials and reserve project
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects"
+          status=$(curl -sS -o /tmp/vertice-project.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$base/vertice")
+          if [ "$status" = 404 ]; then
+            curl -fsS -o /tmp/vertice-project.json -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data '{"name":"vertice","production_branch":"main"}' "$base"
+          elif [ "$status" != 200 ]; then
+            echo "Cloudflare project lookup failed: HTTP $status"
+            exit 1
+          fi
+          jq -e '.success == true and .result.subdomain == "vertice.pages.dev" and .result.production_branch == "main"' /tmp/vertice-project.json >/dev/null
+          echo "Requested Pages address confirmed for this account."
+      - name: Prepare public demonstration assets
+        run: |
+          mkdir -p pages-dist
+          cp index.html pages-dist/index.html
+          printf '/*\n  X-Robots-Tag: noindex, nofollow\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n' > pages-dist/_headers
+      - name: Deploy demonstration
+        run: npx --yes wrangler@4 pages deploy pages-dist --project-name=vertice --branch=main
+      - name: Verify HTTP response
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 5 https://vertice.pages.dev/ -o /tmp/vertice-live.html && grep -q 'VÉRTICE' /tmp/vertice-live.html
