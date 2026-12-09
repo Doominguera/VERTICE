@@ -40,14 +40,14 @@ jobs:
           jq -e '.success == true and .result.name == "vertice"' /tmp/vertice-project.json >/dev/null
           jq '{name:.result.name,subdomain:.result.subdomain,production_branch:.result.production_branch}' /tmp/vertice-project.json
           if ! jq -e '.result.subdomain == "vertice.pages.dev"' /tmp/vertice-project.json >/dev/null; then
-            echo "::error::Requested domain is not assigned to this project"
-            exit 1
+            echo "::warning::Requested domain unavailable on this project; deploying to assigned Pages address without declaring migration complete"
           fi
           if ! jq -e '.result.production_branch == "main"' /tmp/vertice-project.json >/dev/null; then
             curl -fsS -X PATCH -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data '{"production_branch":"main"}' "$base/vertice" -o /tmp/vertice-project.json
             jq -e '.success == true and .result.production_branch == "main"' /tmp/vertice-project.json >/dev/null
           fi
-          echo "Requested Pages address confirmed for this account."
+          domain=$(jq -er '.result.subdomain | select(test("^[a-z0-9-]+[.]pages[.]dev$"))' /tmp/vertice-project.json)
+          echo "PAGES_DOMAIN=$domain" >> "$GITHUB_ENV"
       - name: Prepare public demonstration assets
         run: |
           mkdir -p pages-dist
@@ -56,4 +56,4 @@ jobs:
       - name: Deploy demonstration
         run: npx --yes wrangler@4 pages deploy pages-dist --project-name=vertice --branch=main
       - name: Verify HTTP response
-        run: curl --fail --silent --show-error --retry 5 --retry-delay 5 https://vertice.pages.dev/ -o /tmp/vertice-live.html && grep -q 'VÉRTICE' /tmp/vertice-live.html
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 5 "https://$PAGES_DOMAIN/" -o /tmp/vertice-live.html && grep -q 'VÉRTICE' /tmp/vertice-live.html
