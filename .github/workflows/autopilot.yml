@@ -1,0 +1,33 @@
+name: VERTICE AUTOPILOT
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: vertice-autopilot
+  cancel-in-progress: false
+jobs:
+  advisory:
+    if: vars.AUTOPILOT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate engine
+        run: python3 -m py_compile autopilot/engine.py
+      - name: Run bounded advisory cycle
+        env:
+          AUTOPILOT_ENABLED: ${{ vars.AUTOPILOT_ENABLED }}
+          AUTOPILOT_MODEL: ${{ vars.AUTOPILOT_MODEL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python3 autopilot/engine.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autopilot-report
+          path: autopilot-report.txt
+          retention-days: 7
+          if-no-files-found: error
