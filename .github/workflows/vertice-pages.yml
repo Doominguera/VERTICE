@@ -17,6 +17,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -28,13 +30,23 @@ jobs:
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           base="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects"
           status=$(curl -sS -o /tmp/vertice-project.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$base/vertice")
+          echo "Cloudflare project lookup HTTP $status"
           if [ "$status" = 404 ]; then
             curl -fsS -o /tmp/vertice-project.json -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data '{"name":"vertice","production_branch":"main"}' "$base"
           elif [ "$status" != 200 ]; then
             echo "Cloudflare project lookup failed: HTTP $status"
             exit 1
           fi
-          jq -e '.success == true and .result.subdomain == "vertice.pages.dev" and .result.production_branch == "main"' /tmp/vertice-project.json >/dev/null
+          jq -e '.success == true and .result.name == "vertice"' /tmp/vertice-project.json >/dev/null
+          jq '{name:.result.name,subdomain:.result.subdomain,production_branch:.result.production_branch}' /tmp/vertice-project.json
+          if ! jq -e '.result.subdomain == "vertice.pages.dev"' /tmp/vertice-project.json >/dev/null; then
+            echo "::error::Requested domain is not assigned to this project"
+            exit 1
+          fi
+          if ! jq -e '.result.production_branch == "main"' /tmp/vertice-project.json >/dev/null; then
+            curl -fsS -X PATCH -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data '{"production_branch":"main"}' "$base/vertice" -o /tmp/vertice-project.json
+            jq -e '.success == true and .result.production_branch == "main"' /tmp/vertice-project.json >/dev/null
+          fi
           echo "Requested Pages address confirmed for this account."
       - name: Prepare public demonstration assets
         run: |
