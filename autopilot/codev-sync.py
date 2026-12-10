@@ -1,8 +1,14 @@
-import json, os, urllib.request, subprocess
+import json, os, urllib.request, urllib.error, subprocess
 BASE="https://vertice-autopilot.gabrieldomingos724.workers.dev"
 def request(path, payload=None):
-    req=urllib.request.Request(BASE+path, data=None if payload is None else json.dumps(payload).encode(), headers={"Authorization":"Bearer "+os.environ["STATUS_TOKEN"],"Content-Type":"application/json"})
-    with urllib.request.urlopen(req,timeout=20) as r: return json.load(r)
+    req=urllib.request.Request(BASE+path, data=None if payload is None else json.dumps(payload).encode(), headers={"Authorization":"Bearer "+os.environ["STATUS_TOKEN"],"Content-Type":"application/json","User-Agent":"VERTICE-Codev-GitHub-Actions/1.0","Accept":"application/json"})
+    try:
+        with urllib.request.urlopen(req,timeout=20) as r:
+            print(req.get_method(),path,"HTTP",r.status,flush=True)
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        print(req.get_method(),path,"HTTP",e.code,"server",e.headers.get("Server"),"cf-ray",e.headers.get("CF-Ray"),flush=True)
+        raise
 subprocess.run(["gh","label","create","autopilot-proposal","--color","0E8A16","--force"],check=True)
 print("Authenticated status",json.dumps({k:v for k,v in request("/status").items() if k!="audit"}))
 for p in request("/proposals?status=proposed")["proposals"]:
