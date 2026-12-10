@@ -103,37 +103,25 @@ jobs:
           except urllib.error.HTTPError as e:
               raise SystemExit("Gemini generation HTTP "+str(e.code))
           PY
-      - name: Inspect D1 and Worker permissions without provisioning paid resources
-        run: |
-          set -eu
-          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" https://api.cloudflare.com/client/v4/user/tokens/verify | jq '{success,result:{id:.result.id,status:.result.status},errors}'
-          for endpoint in d1/database storage/kv/namespaces workers/scripts; do
-            status=$(curl -sS -o /tmp/cf.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$endpoint")
-            echo "$endpoint HTTP $status"
-            jq '{success,errors:[.errors[]? | {code,message}]}' /tmp/cf.json
-            if [ "$status" != 200 ]; then failed=1; fi
-          done
-          test "${failed:-0}" = 0
-      - name: Provision D1 and deploy disabled Worker
+      - name: Deploy SQLite Durable Object and verify production
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FREE_CONFIRMED: ${{ vars.AUTOPILOT_FREE_TIER_CONFIRMED }}
         run: |
           set -euo pipefail
           cd autopilot
-          npx --yes wrangler@4 d1 list --json > /tmp/d1-list.json
-          id=$(jq -r '.[] | select(.name=="vertice-autopilot") | .uuid' /tmp/d1-list.json)
-          if [ -z "$id" ]; then
-            npx --yes wrangler@4 d1 create vertice-autopilot
-            npx --yes wrangler@4 d1 list --json > /tmp/d1-list.json
-            id=$(jq -r '.[] | select(.name=="vertice-autopilot") | .uuid' /tmp/d1-list.json)
-          fi
-          [[ "$id" =~ ^[0-9a-f-]{36}$ ]]
-          sed -i "s/REPLACE_D1_ID/$id/" wrangler.toml
-          npx --yes wrangler@4 d1 execute vertice-autopilot --remote --file=schema.sql
           token=$(openssl rand -hex 32)
           echo "::add-mask::$token"
-          npx --yes wrangler@4 deploy
+          npx --yes wrangler@4 deploy | tee /tmp/deploy.log
+          url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' /tmp/deploy.log | head -1)
+          test -n "$url"
+          echo "Worker URL: $url"
           printf '%s' "$GEMINI_API_KEY" | npx --yes wrangler@4 secret put GEMINI_API_KEY
           printf '%s' "$token" | npx --yes wrangler@4 secret put STATUS_TOKEN
-          echo "Worker deployed disabled; activation requires verified free tier and end-to-end tests"
+          curl --fail-with-body -sS -X POST -H "Authorization: Bearer $token" "$url/pulse-test" | tee /tmp/pulse.json
+          jq -e '.state=="done"' /tmp/pulse.json
+          curl --fail-with-body -sS -H "Authorization: Bearer $token" "$url/status" | tee /tmp/status.json
+          jq -e '.audit | any(.state=="done" and (.detail|fromjson|.http==200))' /tmp/status.json
+          sed -i 's/AUTOPILOT_ENABLED = "false"/AUTOPILOT_ENABLED = "true"/' wrangler.toml
+          npx --yes wrangler@4 deploy
+          curl --fail-with-body -sS -H "Authorization: Bearer $token" "$url/status" | tee /tmp/final.json
+          jq -e '.AUTOPILOT_ENABLED==true and .storage=="Durable Object SQLite" and (.audit|any(.state=="done"))' /tmp/final.json
