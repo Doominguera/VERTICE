@@ -105,7 +105,9 @@ jobs:
           console.log('PASS: single HTTP 503 opens circuit without retry; next pulse blocked; next day recovers');
           JS
       - name: Test proposal endpoints and migration
-        run: node autopilot/codev-test.mjs
+        run: |
+          node autopilot/codev-test.mjs
+          python3 autopilot/patch-test.py
       - name: Inspect Gemini model availability (no generation charge)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

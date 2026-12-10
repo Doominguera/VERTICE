@@ -32,3 +32,14 @@ async function jwt(c){const s=enc({alg:'RS256',kid:'test'})+'.'+enc(c);return s+
 const originalFetch=globalThis.fetch;
 try{globalThis.fetch=async url=>{assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');return Response.json({keys:[jwk]})};const good=await jwt(claims);assert.equal(await verifyBridge(good,now),true);assert.equal(await verifyBridge(await jwt({...claims,aud:'wrong'}),now),false);assert.equal(await verifyBridge(await jwt({...claims,exp:sec-1}),now),false);const parts=good.split('.');parts[2]=(parts[2][0]==='A'?'B':'A')+parts[2].slice(1);assert.equal(await verifyBridge(parts.join('.'),now),false)}finally{globalThis.fetch=originalFetch}
 console.log('PASS: real RS256 signature, wrong audience, expired and tampered JWT rejection');
+
+const {loadBridgeKeys}=await import('./worker.mjs');
+try{
+ globalThis.fetch=async u=>u.endsWith('/jwks')?new Response(null,{status:302,headers:{Location:'/keys'}}):Response.json({keys:[jwk]});
+ assert.equal((await loadBridgeKeys())[0].kid,'test');
+ globalThis.fetch=async()=>new Response(null,{status:302,headers:{Location:'https://example.org/keys'}});
+ await assert.rejects(loadBridgeKeys(),/jwks_redirect_rejected/);
+ globalThis.fetch=async u=>u.endsWith('/jwks')?new Response('',{status:404}):u.endsWith('openid-configuration')?Response.json({jwks_uri:'https://token.actions.githubusercontent.com/keys'}):Response.json({keys:[jwk]});
+ assert.equal((await loadBridgeKeys())[0].kid,'test');
+}finally{globalThis.fetch=originalFetch}
+console.log('PASS: JWKS same-origin redirect, external rejection and discovery fallback');

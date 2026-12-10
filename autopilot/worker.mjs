@@ -93,10 +93,8 @@ export async function bridgeReason(token,now=Date.now()){
   if(h.alg!=="RS256"||typeof h.kid!=="string"||c.iss!=="https://token.actions.githubusercontent.com"||c.aud!=="vertice-codev"||c.repository!=="Doominguera/VERTICE"||c.repository_id!=="1490530289"||c.ref!=="refs/heads/main"||c.workflow_ref!==workflow||(c.job_workflow_ref!==undefined&&c.job_workflow_ref!==workflow)||!["schedule","workflow_dispatch","push","workflow_run"].includes(c.event_name))return "claim_mismatch";
   if(!Number.isFinite(c.exp)||!Number.isFinite(c.nbf)||!Number.isFinite(c.iat)||c.exp<=t||c.nbf>t+30||c.iat>t+30||t-c.iat>600)return "time_window";
   stage="jwks_fetch_failed";
-  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),10000);let r;try{r=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{headers:{"User-Agent":"VERTICE-OIDC/1.0","Accept":"application/json"},redirect:"error",signal:controller.signal});}finally{clearTimeout(timer)}
-  if(!r.ok)return "jwks_http_failed";
-  stage="jwks_parse_failed";
-  const jwk=(await r.json()).keys.find(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig"));
+  let keys;try{keys=await loadBridgeKeys()}catch(e){return e.code||"jwks_fetch_failed"}
+  const jwk=keys.find(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig"));
   if(!jwk)return "kid_not_found";
   stage="key_import_failed";
   const key=await crypto.subtle.importKey("jwk",{kty:jwk.kty,n:jwk.n,e:jwk.e,alg:"RS256",ext:true},{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
@@ -106,3 +104,12 @@ export async function bridgeReason(token,now=Date.now()){
 }
 export async function verifyBridge(token,now=Date.now()){return (await bridgeReason(token,now))===null}
 export default {scheduled(event,env,ctx){ctx.waitUntil(remotePulse(env,new Date(event.scheduledTime)));},async fetch(req,env){const path=new URL(req.url).pathname;if(!["/status","/pulse-test","/proposals","/proposals/feedback"].includes(path))return new Response("Not found",{status:404});const auth=req.headers.get("Authorization")||"";const shared=!!env.STATUS_TOKEN&&auth==="Bearer "+env.STATUS_TOKEN;const reason=["/status","/proposals","/proposals/feedback"].includes(path)&&auth.startsWith("Bearer ")&&!shared?await bridgeReason(auth.slice(7)):"unauthorized";if(!shared&&reason!==null)return Response.json({error:reason},{status:401});if(path==="/proposals"||path==="/proposals/feedback"){if(req.method!==(path==="/proposals"?"GET":"POST"))return new Response("Method not allowed",{status:405});return state(env).fetch("https://internal"+path,{method:"POST",body:path==="/proposals"?JSON.stringify({status:new URL(req.url).searchParams.get("status")}):await req.text()});}if(path==="/pulse-test"){if(req.method!=="POST")return new Response("Method not allowed",{status:405});return remotePulse(env,new Date(),true);}return state(env).fetch("https://internal/status",{method:"POST",body:JSON.stringify(config(env))});}};
+
+export async function loadBridgeKeys(){
+ const origin="https://token.actions.githubusercontent.com";
+ const fail=code=>Object.assign(new Error(code),{code});
+ const safe=u=>{const x=new URL(u);if(x.origin!==origin||x.protocol!=="https:"||x.username||x.password)throw fail("jwks_redirect_rejected");return x.href};
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
+ async function get(url){for(let i=0;i<=3;i++){let r;try{r=await fetch(safe(url),{headers:{"User-Agent":"VERTICE-OIDC/1.0","Accept":"application/json"},redirect:"manual",signal:controller.signal})}catch(e){if(e.code)throw e;throw fail("jwks_fetch_failed:"+(["TypeError","AbortError","NetworkError"].includes(e.name)?e.name:"Error"))}if([301,302,303,307,308].includes(r.status)){if(i===3||!r.headers.get("Location"))throw fail("jwks_redirect_rejected");url=safe(new URL(r.headers.get("Location"),url).href);continue}if(r.status!==200)throw fail("jwks_http_failed:"+r.status);try{return await r.json()}catch{throw fail("jwks_parse_failed")}}}
+ try{let doc;try{doc=await get(origin+"/.well-known/jwks")}catch(e){if(e.code==="jwks_redirect_rejected")throw e;const discovery=await get(origin+"/.well-known/openid-configuration");doc=await get(safe(discovery.jwks_uri))}if(!Array.isArray(doc.keys))throw fail("jwks_parse_failed");return doc.keys}finally{clearTimeout(timer)}
+}

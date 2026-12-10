@@ -7,50 +7,79 @@ on:
     workflows: ['Autopilot Cloudflare staging']
     types: [completed]
     branches: [main]
-permissions:
-  id-token: write
-  contents: write
-  pull-requests: write
-  issues: write
+permissions: {}
 concurrency:
   group: vertice-codev-validator
   cancel-in-progress: false
 jobs:
-  validate:
+  fetch-and-prepare:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    permissions: {id-token: write, contents: read, issues: write}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    outputs:
+      has_patches: ${{ steps.prepare.outputs.has_patches }}
+      base_sha: ${{ steps.prepare.outputs.base_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Baseline checks
-        run: |
-          node tests/app-ui.test.mjs
-          node --check autopilot/worker.mjs
-          python3 -m py_compile autopilot/engine.py
-          python3 -c 'import re,pathlib; pathlib.Path("/tmp/ui.js").write_text(re.search(r"<script>(.*?)</script>",pathlib.Path("index.html").read_text(),re.S).group(1))'
-          node --check /tmp/ui.js
-          curl -fsS --max-time 20 https://vertice-dtu.pages.dev/ -o /tmp/live.html
-          grep -q VÉRTICE /tmp/live.html
-      - name: Synchronize proposal issues
+      - id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-          STATUS_TOKEN: ${{ secrets.STATUS_TOKEN }}
         run: |
           set -euo pipefail
-          if true; then
-            STATUS_TOKEN=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vertice-codev" | jq -er .value)
-            echo "::add-mask::$STATUS_TOKEN"
-            export STATUS_TOKEN
-            python3 -c 'import os,json,base64; p=os.environ["STATUS_TOKEN"].split(".")[1]; c=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4))); print("OIDC claims",json.dumps({k:c.get(k) for k in ["iss","aud","repository","repository_id","ref","workflow_ref","job_workflow_ref","event_name","iat","nbf","exp"]}))'
-          fi
-          for endpoint in status proposals; do
-            code=$(curl -sS --max-time 20 -o /tmp/codev-$endpoint.json -w "%{http_code}" -H "Authorization: Bearer $STATUS_TOKEN" "https://vertice-autopilot.gabrieldomingos724.workers.dev/$endpoint")
-            echo "GET /$endpoint HTTP $code"
-            if [ "$code" != 200 ]; then jq -r '.error // "unknown"' /tmp/codev-$endpoint.json || true; exit 1; fi
-          done
-          python3 autopilot/codev-sync.py
+          STATUS_TOKEN=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vertice-codev" | jq -er .value)
+          echo "::add-mask::$STATUS_TOKEN"
+          export STATUS_TOKEN
+          python3 autopilot/codev-sync.py prepare
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: ${{ runner.temp }}/package.json
+  isolated-patch-test:
+    needs: fetch-and-prepare
+    if: needs.fetch-and-prepare.outputs.has_patches == 'true'
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.fetch-and-prepare.outputs.base_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: ${{ runner.temp }}
+      - run: python3 autopilot/codev-sync.py test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: ${{ runner.temp }}/report.json
+  publish-pr-and-feedback:
+    needs: [fetch-and-prepare, isolated-patch-test]
+    if: always() && needs.fetch-and-prepare.result == 'success' && (needs.isolated-patch-test.result == 'success' || needs.isolated-patch-test.result == 'skipped')
+    permissions: {id-token: write, contents: write, pull-requests: write, issues: write}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.fetch-and-prepare.outputs.base_sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        if: needs.fetch-and-prepare.outputs.has_patches == 'true'
+        with:
+          name: report
+          path: ${{ runner.temp }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STATUS_TOKEN=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vertice-codev" | jq -er .value)
+          echo "::add-mask::$STATUS_TOKEN"
+          export STATUS_TOKEN
+          python3 autopilot/codev-sync.py publish
