@@ -73,7 +73,6 @@ jobs:
           print("Flash-Lite candidates:",[n for n in names if "flash-lite" in n])
           PY
       - name: Gemini generation smoke test
-        if: vars.AUTOPILOT_FREE_TIER_CONFIRMED == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
@@ -95,7 +94,8 @@ jobs:
       - name: Inspect D1 and Worker permissions without provisioning paid resources
         run: |
           set -eu
-          for endpoint in d1/database workers/scripts; do
+          curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" https://api.cloudflare.com/client/v4/user/tokens/verify | jq '{success,result:{id:.result.id,status:.result.status},errors}'
+          for endpoint in d1/database storage/kv/namespaces workers/scripts; do
             status=$(curl -sS -o /tmp/cf.json -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$endpoint")
             echo "$endpoint HTTP $status"
             jq '{success,errors:[.errors[]? | {code,message}]}' /tmp/cf.json
