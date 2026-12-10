@@ -3,10 +3,12 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 */4 * * *'
-  push:
+  workflow_run:
+    workflows: ['Autopilot Cloudflare staging']
+    types: [completed]
     branches: [main]
-    paths: ['.github/workflows/autopilot-codev-validator.yml']
 permissions:
+  id-token: write
   contents: write
   pull-requests: write
   issues: write
@@ -15,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -38,5 +41,9 @@ jobs:
           STATUS_TOKEN: ${{ secrets.STATUS_TOKEN }}
         run: |
           set -euo pipefail
-          test -n "$STATUS_TOKEN" || { echo "::warning::STATUS_TOKEN unavailable in GitHub; bridge cannot authenticate"; exit 1; }
+          if [ -z "$STATUS_TOKEN" ]; then
+            STATUS_TOKEN=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vertice-codev" | jq -er .value)
+            echo "::add-mask::$STATUS_TOKEN"
+            export STATUS_TOKEN
+          fi
           python3 autopilot/codev-sync.py
