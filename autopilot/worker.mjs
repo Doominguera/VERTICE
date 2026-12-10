@@ -36,12 +36,14 @@ export class AutopilotState {
   const url=new URL(req.url);
   if(url.pathname==="/pulse"){
    const body=await req.json();
-   return Response.json(await pulse({...this.env,DB:this.db},new Date(body.date),body.test));
+   return Response.json(await pulse({...this.env,...body.config,DB:this.db},new Date(body.date),body.test));
   }
+  const config=await req.json();
   const rows=await this.db.prepare("SELECT * FROM audit ORDER BY stamp DESC LIMIT 10").all();
-  return Response.json({AUTOPILOT_ENABLED:this.env.AUTOPILOT_ENABLED==="true",cron:"*/5 * * * *",storage:"Durable Object SQLite",model:this.env.AUTOPILOT_MODEL,...phase(new Date()),audit:rows.results});
+  return Response.json({AUTOPILOT_ENABLED:config.AUTOPILOT_ENABLED==="true",cron:"*/5 * * * *",storage:"Durable Object SQLite",model:config.AUTOPILOT_MODEL,...phase(new Date()),audit:rows.results});
  }
 }
 function state(env){return env.STATE.get(env.STATE.idFromName("singleton"))}
-function remotePulse(env,date,test=false){return state(env).fetch("https://internal/pulse",{method:"POST",body:JSON.stringify({date:date.toISOString(),test})})}
-export default {scheduled(event,env,ctx){ctx.waitUntil(remotePulse(env,new Date(event.scheduledTime)));},async fetch(req,env){const path=new URL(req.url).pathname;if(!["/status","/pulse-test"].includes(path))return new Response("Not found",{status:404});if(!env.STATUS_TOKEN||req.headers.get("Authorization")!=="Bearer "+env.STATUS_TOKEN)return new Response("Unauthorized",{status:401});if(path==="/pulse-test"){if(req.method!=="POST")return new Response("Method not allowed",{status:405});return remotePulse(env,new Date(),true);}return state(env).fetch("https://internal/status");}};
+function config(env){return {AUTOPILOT_ENABLED:env.AUTOPILOT_ENABLED,AUTOPILOT_FREE_TIER_CONFIRMED:env.AUTOPILOT_FREE_TIER_CONFIRMED,AUTOPILOT_MODEL:env.AUTOPILOT_MODEL}}
+function remotePulse(env,date,test=false){return state(env).fetch("https://internal/pulse",{method:"POST",body:JSON.stringify({date:date.toISOString(),test,config:config(env)})})}
+export default {scheduled(event,env,ctx){ctx.waitUntil(remotePulse(env,new Date(event.scheduledTime)));},async fetch(req,env){const path=new URL(req.url).pathname;if(!["/status","/pulse-test"].includes(path))return new Response("Not found",{status:404});if(!env.STATUS_TOKEN||req.headers.get("Authorization")!=="Bearer "+env.STATUS_TOKEN)return new Response("Unauthorized",{status:401});if(path==="/pulse-test"){if(req.method!=="POST")return new Response("Method not allowed",{status:405});return remotePulse(env,new Date(),true);}return state(env).fetch("https://internal/status",{method:"POST",body:JSON.stringify(config(env))});}};
