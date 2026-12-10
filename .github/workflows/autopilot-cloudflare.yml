@@ -80,6 +80,17 @@ jobs:
           assert.equal((await pulse(env,new Date(+next+600000))).state,'limited');
           assert.equal(calls,3);
           console.log('PASS: circuit reset on day rollover; daily quota blocks third claim');
+          const failureDay=new Date(+next+86400000);
+          let failures=0;
+          globalThis.fetch=async()=>{failures++;return new Response('{}',{status:503})};
+          assert.equal((await pulse(env,failureDay)).state,'failed');
+          assert.equal(failures,2);
+          assert.equal(sql.prepare('SELECT state FROM audit WHERE day=?').get('2026-12-11').state,'failed');
+          assert.equal((await pulse(env,new Date(+failureDay+300000))).state,'limited');
+          assert.equal(failures,2);
+          globalThis.fetch=async()=>Response.json({candidates:[{content:{parts:[{text:'INVENTORY'}]}}]});
+          assert.equal((await pulse(env,new Date(+failureDay+86400000))).state,'done');
+          console.log('PASS: two consecutive HTTP 503 attempts open circuit; next pulse blocked; next day recovers');
           JS
       - name: Inspect Gemini model availability (no generation charge)
         env:
@@ -135,11 +146,25 @@ jobs:
           echo "Worker URL: $url"
           printf '%s' "$GEMINI_API_KEY" | npx --yes wrangler@4 secret put GEMINI_API_KEY
           printf '%s' "$token" | npx --yes wrangler@4 secret put STATUS_TOKEN
+          # Wait for the secret-bearing version to propagate using read-only status.
+          ready=false
+          for attempt in $(seq 1 18); do
+            code=$(curl -sS --max-time 15 -o /tmp/ready.json -w '%{http_code}' -H "Authorization: Bearer $token" "$url/status" || true)
+            echo "Authenticated readiness attempt $attempt HTTP $code"
+            if [ "$code" = 200 ] && jq -e '.storage=="Durable Object SQLite" and .AUTOPILOT_ENABLED==false' /tmp/ready.json >/dev/null; then ready=true; break; fi
+            sleep 5
+          done
+          test "$ready" = true
           curl --fail-with-body -sS -X POST -H "Authorization: Bearer $token" "$url/pulse-test" | tee /tmp/pulse.json
           jq -e '.state=="done"' /tmp/pulse.json
           curl --fail-with-body -sS -H "Authorization: Bearer $token" "$url/status" | tee /tmp/status.json
           jq -e '.audit | any(.state=="done" and (.detail|fromjson|.http==200))' /tmp/status.json
           sed -i 's/AUTOPILOT_ENABLED = "false"/AUTOPILOT_ENABLED = "true"/' wrangler.toml
           npx --yes wrangler@4 deploy
-          curl --fail-with-body -sS -H "Authorization: Bearer $token" "$url/status" | tee /tmp/final.json
+          for attempt in $(seq 1 18); do
+            curl -sS --max-time 15 -H "Authorization: Bearer $token" "$url/status" -o /tmp/final.json || true
+            if jq -e '.AUTOPILOT_ENABLED==true' /tmp/final.json >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          cat /tmp/final.json
           jq -e '.AUTOPILOT_ENABLED==true and .storage=="Durable Object SQLite" and (.audit|any(.state=="done"))' /tmp/final.json
