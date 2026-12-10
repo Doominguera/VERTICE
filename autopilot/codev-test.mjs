@@ -22,3 +22,13 @@ for(const path of ['.github/a.js','autopilot/a.js','src/../a.js','src/secret.js'
 assert.equal(validEdits([{path:'index.html',before:'a',after:'b'.repeat(17000)}]),false);
 assert.equal(validEdits([{path:'index.html',before:'a',after:'b'}]),true);
 console.log('PASS: additive edits migration and declarative replacement allowlist');
+
+const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+const jwk={...await crypto.subtle.exportKey('jwk',pair.publicKey),kid:'test'};
+const now=Date.now(),sec=Math.floor(now/1000),wf='Doominguera/VERTICE/.github/workflows/autopilot-codev-validator.yml@refs/heads/main';
+const claims={iss:'https://token.actions.githubusercontent.com',aud:'vertice-codev',repository:'Doominguera/VERTICE',repository_id:'1490530289',ref:'refs/heads/main',workflow_ref:wf,job_workflow_ref:wf,event_name:'workflow_run',iat:sec,nbf:sec-1,exp:sec+300};
+const enc=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
+async function jwt(c){const s=enc({alg:'RS256',kid:'test'})+'.'+enc(c);return s+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(s))).toString('base64url')}
+const originalFetch=globalThis.fetch;
+try{globalThis.fetch=async url=>{assert.equal(url,'https://token.actions.githubusercontent.com/.well-known/jwks');return Response.json({keys:[jwk]})};const good=await jwt(claims);assert.equal(await verifyBridge(good,now),true);assert.equal(await verifyBridge(await jwt({...claims,aud:'wrong'}),now),false);assert.equal(await verifyBridge(await jwt({...claims,exp:sec-1}),now),false);const parts=good.split('.');parts[2]=(parts[2][0]==='A'?'B':'A')+parts[2].slice(1);assert.equal(await verifyBridge(parts.join('.'),now),false)}finally{globalThis.fetch=originalFetch}
+console.log('PASS: real RS256 signature, wrong audience, expired and tampered JWT rejection');

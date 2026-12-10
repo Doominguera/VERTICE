@@ -93,8 +93,9 @@ export async function bridgeReason(token,now=Date.now()){
   if(h.alg!=="RS256"||typeof h.kid!=="string"||c.iss!=="https://token.actions.githubusercontent.com"||c.aud!=="vertice-codev"||c.repository!=="Doominguera/VERTICE"||c.repository_id!=="1490530289"||c.ref!=="refs/heads/main"||c.workflow_ref!==workflow||(c.job_workflow_ref!==undefined&&c.job_workflow_ref!==workflow)||!["schedule","workflow_dispatch","push","workflow_run"].includes(c.event_name))return "claim_mismatch";
   if(!Number.isFinite(c.exp)||!Number.isFinite(c.nbf)||!Number.isFinite(c.iat)||c.exp<=t||c.nbf>t+30||c.iat>t+30||t-c.iat>600)return "time_window";
   stage="jwks_fetch_failed";
-  const r=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{headers:{"User-Agent":"VERTICE-OIDC/1.0","Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(5000)});
-  if(!r.ok)return stage;
+  const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),10000);let r;try{r=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{headers:{"User-Agent":"VERTICE-OIDC/1.0","Accept":"application/json"},redirect:"error",signal:controller.signal});}finally{clearTimeout(timer)}
+  if(!r.ok)return "jwks_http_failed";
+  stage="jwks_parse_failed";
   const jwk=(await r.json()).keys.find(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig"));
   if(!jwk)return "kid_not_found";
   stage="key_import_failed";
