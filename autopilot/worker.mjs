@@ -1,3 +1,4 @@
+export const DAILY_LIMIT=5;
 export function phase(date) {
  const local=new Date(date.getTime()-10800000), day=local.toISOString().slice(0,10), m=local.getUTCHours()*60+local.getUTCMinutes();
  for(let i=0;i<5;i++){const start=i*250;if(m>=start&&m<start+240)return {day,cycle:i+1,phase:"active"};if(i<4&&m>=start+240&&m<start+250)return {day,cycle:i+1,phase:"pause"};}
@@ -9,7 +10,7 @@ export async function pulse(env,date=new Date(),test=false){
  if(s.phase!=="active"&&!test)return s;
  if(test&&s.cycle===0)s.cycle=1;
  const slot=Math.floor(date.getTime()/300000), key=s.day+":"+slot;
- const claim=await env.DB.prepare("INSERT OR IGNORE INTO audit(id,day,cycle,stamp,state) SELECT ?,?,?,?,'claimed' WHERE (SELECT count(*) FROM audit WHERE day=?)<2 AND NOT EXISTS(SELECT 1 FROM audit WHERE day=? AND state IN ('quota','failed','claimed'))").bind(key,s.day,s.cycle,now,s.day,s.day).run();
+ const claim=await env.DB.prepare("INSERT OR IGNORE INTO audit(id,day,cycle,stamp,state) SELECT ?,?,?,?,'claimed' WHERE (SELECT count(*) FROM audit WHERE day=?)<"+DAILY_LIMIT+" AND NOT EXISTS(SELECT 1 FROM audit WHERE day=? AND cycle=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE day=? AND state IN ('quota','failed','claimed'))").bind(key,s.day,s.cycle,now,s.day,s.day,s.cycle,s.day).run();
  if(!claim.meta.changes)return {state:"limited",...s};
  try{
  const model=env.AUTOPILOT_MODEL||"gemini-3.1-flash-lite", start=Date.now();
@@ -40,7 +41,7 @@ export class AutopilotState {
   }
   const config=await req.json();
   const rows=await this.db.prepare("SELECT * FROM audit ORDER BY stamp DESC LIMIT 10").all();
-  return Response.json({AUTOPILOT_ENABLED:config.AUTOPILOT_ENABLED==="true",cron:"*/5 * * * *",storage:"Durable Object SQLite",model:config.AUTOPILOT_MODEL,...phase(new Date()),audit:rows.results});
+  return Response.json({AUTOPILOT_ENABLED:config.AUTOPILOT_ENABLED==="true",daily_limit:DAILY_LIMIT,cron:"*/5 * * * *",storage:"Durable Object SQLite",model:config.AUTOPILOT_MODEL,...phase(new Date()),audit:rows.results});
  }
 }
 function state(env){return env.STATE.get(env.STATE.idFromName("singleton"))}
