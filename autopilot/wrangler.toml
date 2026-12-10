@@ -4,11 +4,13 @@ compatibility_date = "2026-12-01"
 workers_dev = true
 [vars]
 AUTOPILOT_ENABLED = "false"
-AUTOPILOT_FREE_TIER_CONFIRMED = "false"
+AUTOPILOT_FREE_TIER_CONFIRMED = "true"
 AUTOPILOT_MODEL = "gemini-3.1-flash-lite"
 [triggers]
 crons = ["*/5 * * * *"]
-[[d1_databases]]
-binding = "DB"
-database_name = "vertice-autopilot"
-database_id = "REPLACE_D1_ID"
+[[durable_objects.bindings]]
+name = "STATE"
+class_name = "AutopilotState"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AutopilotState"]
