@@ -52,7 +52,7 @@ jobs:
         with:
           name: package
           path: ${{ runner.temp }}
-      - run: docker pull node:22-alpine
+      - run: docker pull --platform linux/amd64 node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
       - run: python3 autopilot/sandbox-test.py
       - run: python3 autopilot/codev-sync.py test
       - uses: actions/upload-artifact@v4

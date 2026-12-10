@@ -1,5 +1,8 @@
 import pathlib,tempfile,shutil
-from sandbox_runner import run
+from sandbox_runner import run,IMAGE
+import re
+assert re.fullmatch(r'node:22-alpine@sha256:[0-9a-f]{64}',IMAGE)
+print('PASS: immutable Docker image digest configured')
 with tempfile.TemporaryDirectory() as d,tempfile.TemporaryDirectory() as t:
  root=pathlib.Path(d);trusted=pathlib.Path(t)
  shutil.copyfile('index.html',root/'index.html')

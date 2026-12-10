@@ -2,7 +2,7 @@ name: Autopilot Cloudflare staging
 on:
   push:
     branches: [main]
-    paths: ['autopilot/worker.mjs','autopilot/schema.sql','autopilot/wrangler.toml','.github/workflows/autopilot-cloudflare.yml']
+    paths: ['autopilot/**','.github/workflows/autopilot-cloudflare.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -111,7 +111,8 @@ jobs:
           python3 autopilot/report-gate-test.py
       - name: Test isolated Docker sandbox
         run: |
-          docker pull node:22-alpine
+          docker pull --platform linux/amd64 node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
+          docker image inspect --format='{{.Os}}/{{.Architecture}} {{index .RepoDigests 0}}' node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
           python3 autopilot/sandbox-test.py
       - name: Inspect Gemini model availability (no generation charge)
         env:
