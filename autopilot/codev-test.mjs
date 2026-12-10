@@ -56,3 +56,21 @@ db.exec("INSERT INTO proposals(proposal_id,created_at,day,cycle,area,target_file
 assert.equal((await fb('rejected',pr,'failed','q')).status,200);
 assert.equal((await fb('validated',pr,'test','q')).status,409);
 console.log('PASS: feedback validated applied rejected and invalid references/transitions');
+
+const {normalizeEdits,checkHealth,domExcerpt,validProposal}=await import('./worker.mjs');
+const edit={path:'index.html',before:'<nav>',after:'<nav aria-label="Main">'};
+const spec={area:'ui',problem:'p',proposed_change:'c',validation_criteria:'v',risk_level:'low',priority:1,target_files:['index.html']};
+let a={proposal:{...spec},edits:[edit]};assert.equal(normalizeEdits(a),'root');assert.deepEqual(a.proposal.edits,[edit]);assert.ok(validProposal(a.proposal));
+for(const edits of [[{...edit,path:'.github/a.js'}],[{...edit,after:'x'.repeat(17000)}],Array(6).fill(edit)]){a={proposal:{...spec},edits};assert.equal(normalizeEdits(a),'edits_discarded_invalid');assert.ok(validProposal(a.proposal));assert.equal(a.proposal.edits,undefined);}
+a={proposal:{...spec,edits:[edit]},edits:[]};assert.equal(normalizeEdits(a),'nested');assert.deepEqual(a.proposal.edits,[edit]);
+a={proposal:{...spec,edits:null},edits:[edit]};assert.equal(normalizeEdits(a),'edits_discarded_invalid');assert.ok(validProposal(a.proposal));
+console.log('PASS: root edits normalization, invalid edits preserve proposal, nested precedence');
+try{
+ globalThis.fetch=async()=>new Response('<nav>VÉRTICE</nav>');assert.equal((await checkHealth()).health.content_ok,true);
+ globalThis.fetch=async u=>u.endsWith('/')?new Response(null,{status:302,headers:{Location:'/home'}}):new Response('VÉRTICE');assert.equal((await checkHealth()).health.content_ok,true);
+ globalThis.fetch=async()=>new Response(null,{status:302,headers:{Location:'https://example.org/'}});assert.equal((await checkHealth()).health.error,'health_redirect_rejected');
+ globalThis.fetch=async()=>{throw new TypeError('private detail')};assert.equal((await checkHealth()).health.error,'health_fetch_failed:TypeError');
+ globalThis.fetch=async()=>new Response('',{status:503});assert.equal((await checkHealth()).health.error,'health_http_failed:503');
+ assert.equal(domExcerpt('<nav class="x">VÉRTICE</nav>'),'<nav class="x">');
+}finally{globalThis.fetch=originalFetch}
+console.log('PASS: health success, same-origin redirect, external rejection, safe errors and literal DOM excerpt');

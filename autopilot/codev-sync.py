@@ -23,8 +23,11 @@ if mode=='prepare':
  for p in ps:
   if p['status'] not in ('proposed','in_validation'):continue
   branch(p);title='AUTOPILOT proposal '+p['proposal_id']
-  issues=json.loads(cmd('gh','issue','list','--state','all','--search',title,'--json','title,url'))
-  url=next((i['url'] for i in issues if i['title']==title),None) or cmd('gh','issue','create','--title',title,'--body',json.dumps(p,ensure_ascii=False))
+  url=p.get('github_ref') or ''
+  if not re.fullmatch(r'https://github.com/Doominguera/VERTICE/issues/[0-9]+',url):
+   issues=json.loads(cmd('gh','api','--paginate','--slurp','repos/Doominguera/VERTICE/issues?state=all&per_page=100'))
+   url=next((i['html_url'] for page in issues for i in page if i['title']==title and 'pull_request' not in i),None) or cmd('gh','issue','create','--title',title,'--body',json.dumps(p,ensure_ascii=False))
+  print('Proposal',p['proposal_id'],p['status'],url,flush=True)
   feedback(p,'in_validation',url,'Prepared for validation')
   edits=p.get('edits')
   if isinstance(edits,str):edits=json.loads(edits)
