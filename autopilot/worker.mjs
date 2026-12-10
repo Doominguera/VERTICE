@@ -23,4 +23,25 @@ export async function pulse(env,date=new Date(),test=false){
  return {state:"done",...s};
  }catch(e){await env.DB.prepare("UPDATE audit SET state='failed',detail=? WHERE id=?").bind("execution failure",key).run();return {state:"failed"};}
 }
-export default {scheduled(event,env,ctx){ctx.waitUntil(pulse(env,new Date(event.scheduledTime)));},async fetch(req,env){const path=new URL(req.url).pathname;if(!["/status","/pulse-test"].includes(path))return new Response("Not found",{status:404});if(!env.STATUS_TOKEN||req.headers.get("Authorization")!=="Bearer "+env.STATUS_TOKEN)return new Response("Unauthorized",{status:401});if(path==="/pulse-test"){if(req.method!=="POST")return new Response("Method not allowed",{status:405});return Response.json(await pulse(env,new Date(),true));}const rows=await env.DB.prepare("SELECT * FROM audit ORDER BY stamp DESC LIMIT 10").all();return Response.json({enabled:env.AUTOPILOT_ENABLED==="true",...phase(new Date()),audit:rows.results});}};
+export class AutopilotState {
+ constructor(ctx,env){
+  this.ctx=ctx;this.env=env;
+  const sql=ctx.storage.sql;
+  sql.exec("CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY,day TEXT NOT NULL,cycle INTEGER NOT NULL,stamp TEXT NOT NULL,state TEXT NOT NULL,detail TEXT)");
+  sql.exec("CREATE TABLE IF NOT EXISTS inventory(id TEXT PRIMARY KEY,stamp TEXT NOT NULL,cycle INTEGER NOT NULL)");
+  const prepare=(query)=>({bind:(...args)=>({query,args,run:async()=>{const cur=sql.exec(query,...args);return {meta:{changes:cur.rowsWritten}}}}),all:async()=>({results:sql.exec(query).toArray()})});
+  this.db={prepare,batch:async(items)=>ctx.storage.transactionSync(()=>items.map(item=>sql.exec(item.query,...item.args).rowsWritten))};
+ }
+ async fetch(req){
+  const url=new URL(req.url);
+  if(url.pathname==="/pulse"){
+   const body=await req.json();
+   return Response.json(await pulse({...this.env,DB:this.db},new Date(body.date),body.test));
+  }
+  const rows=await this.db.prepare("SELECT * FROM audit ORDER BY stamp DESC LIMIT 10").all();
+  return Response.json({AUTOPILOT_ENABLED:this.env.AUTOPILOT_ENABLED==="true",cron:"*/5 * * * *",storage:"Durable Object SQLite",model:this.env.AUTOPILOT_MODEL,...phase(new Date()),audit:rows.results});
+ }
+}
+function state(env){return env.STATE.get(env.STATE.idFromName("singleton"))}
+function remotePulse(env,date,test=false){return state(env).fetch("https://internal/pulse",{method:"POST",body:JSON.stringify({date:date.toISOString(),test})})}
+export default {scheduled(event,env,ctx){ctx.waitUntil(remotePulse(env,new Date(event.scheduledTime)));},async fetch(req,env){const path=new URL(req.url).pathname;if(!["/status","/pulse-test"].includes(path))return new Response("Not found",{status:404});if(!env.STATUS_TOKEN||req.headers.get("Authorization")!=="Bearer "+env.STATUS_TOKEN)return new Response("Unauthorized",{status:401});if(path==="/pulse-test"){if(req.method!=="POST")return new Response("Method not allowed",{status:405});return remotePulse(env,new Date(),true);}return state(env).fetch("https://internal/status");}};
