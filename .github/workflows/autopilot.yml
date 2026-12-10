@@ -25,26 +25,51 @@ jobs:
           persist-credentials: false
       - run: python3 -m py_compile autopilot/engine.py
       - run: AUTOPILOT_ENABLED=false python3 autopilot/engine.py
-  advisory:
+      - name: Test all cycle boundaries and executor
+        run: |
+          python3 - <<'PY'
+          from autopilot.engine import *
+          import tempfile
+          from unittest.mock import patch
+          for i,s in enumerate(STARTS):
+              assert state_at(s)==("running",i+1)
+              assert state_at(s+239)==("running",i+1)
+              if i<4:
+                  assert all(state_at(m)==("pause",i+1) for m in range(s+240,s+250))
+          assert state_at(1240)==("idle",0)
+          with tempfile.TemporaryDirectory() as d:
+              p=Path(d)
+              (p/"index.html").write_text("test")
+              execute("integrity",p,p/"result.json")
+              execute("inventory",p,p/"result.json")
+              save(p/"checkpoint.json",{"cycle":5})
+              assert json.loads((p/"checkpoint.json").read_text())=={"cycle":5}
+          with patch.dict(os.environ,{"GEMINI_API_KEY":"","AUTOPILOT_ENABLED":"false"}):
+              run()
+          print("PASS: five windows, four pauses, executor, checkpoint, disabled mode")
+          PY
+  executor:
     needs: validate
     if: vars.AUTOPILOT_ENABLED == 'true' && github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 245
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Validate engine
         run: python3 -m py_compile autopilot/engine.py
-      - name: Run bounded advisory cycle
+      - name: Run bounded executor cycle
         env:
           AUTOPILOT_ENABLED: ${{ vars.AUTOPILOT_ENABLED }}
           AUTOPILOT_MODEL: ${{ vars.AUTOPILOT_MODEL }}
+          AUTOPILOT_FREE_TIER_CONFIRMED: ${{ vars.AUTOPILOT_FREE_TIER_CONFIRMED }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python3 autopilot/engine.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: autopilot-report
-          path: autopilot-report.txt
+          name: autopilot-state
+          path: autopilot-state/
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
