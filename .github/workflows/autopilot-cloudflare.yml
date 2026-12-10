@@ -52,6 +52,18 @@ jobs:
               assert c.execute("SELECT state FROM audit WHERE id='slot'").fetchone()==('done',)
               print("PASS: SQLite checkpoint persisted across reopen; duplicate claim rejected")
           PY
+      - name: Test worker kill switch and circuit gate
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {pulse} from './autopilot/worker.mjs';
+          const date=new Date('2026-12-09T03:00:00Z');
+          globalThis.fetch=()=>{throw Error('unexpected network call')};
+          assert.equal((await pulse({AUTOPILOT_ENABLED:'false',AUTOPILOT_FREE_TIER_CONFIRMED:'true'},date)).state,'disabled');
+          const DB={prepare(sql){assert.match(sql,/NOT EXISTS/);assert.match(sql,/quota.*failed.*claimed/);return {bind(){return {async run(){return {meta:{changes:0}}}}}}}};
+          assert.equal((await pulse({DB,AUTOPILOT_ENABLED:'true',AUTOPILOT_FREE_TIER_CONFIRMED:'true'},date)).state,'limited');
+          console.log('PASS: kill switch and simulated denied claim prevent network calls');
+          JS
       - name: Inspect Gemini model availability (no generation charge)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
