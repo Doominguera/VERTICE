@@ -60,9 +60,26 @@ jobs:
           const date=new Date('2026-12-09T03:00:00Z');
           globalThis.fetch=()=>{throw Error('unexpected network call')};
           assert.equal((await pulse({AUTOPILOT_ENABLED:'false',AUTOPILOT_FREE_TIER_CONFIRMED:'true'},date)).state,'disabled');
-          const DB={prepare(sql){assert.match(sql,/NOT EXISTS/);assert.match(sql,/quota.*failed.*claimed/);return {bind(){return {async run(){return {meta:{changes:0}}}}}}}};
-          assert.equal((await pulse({DB,AUTOPILOT_ENABLED:'true',AUTOPILOT_FREE_TIER_CONFIRMED:'true'},date)).state,'limited');
-          console.log('PASS: kill switch and simulated denied claim prevent network calls');
+          import {DatabaseSync} from 'node:sqlite';
+          import {readFileSync} from 'node:fs';
+          const sql=new DatabaseSync(':memory:');
+          sql.exec(readFileSync('autopilot/schema.sql','utf8'));
+          const DB={prepare(query){return {bind(...args){return {query,args,async run(){return {meta:{changes:Number(sql.prepare(query).run(...args).changes)}}}}}}},async batch(items){sql.exec('BEGIN');try{for(const i of items)sql.prepare(i.query).run(...i.args);sql.exec('COMMIT')}catch(e){sql.exec('ROLLBACK');throw e}}};
+          const env={DB,AUTOPILOT_ENABLED:'true',AUTOPILOT_FREE_TIER_CONFIRMED:'true',GEMINI_API_KEY:'test'};
+          let calls=0;
+          globalThis.fetch=async()=>{calls++;return new Response('{}',{status:429})};
+          assert.equal((await pulse(env,date)).http,429);
+          assert.equal(sql.prepare('SELECT state FROM audit').get().state,'quota');
+          assert.equal((await pulse(env,new Date(+date+300000))).state,'limited');
+          assert.equal(calls,1);
+          console.log('PASS: actual SQLite circuit opened on quota; subsequent Gemini call blocked');
+          globalThis.fetch=async()=>{calls++;return Response.json({candidates:[{content:{parts:[{text:'INVENTORY'}]}}]})};
+          const next=new Date(+date+86400000);
+          assert.equal((await pulse(env,next)).state,'done');
+          assert.equal((await pulse(env,new Date(+next+300000))).state,'done');
+          assert.equal((await pulse(env,new Date(+next+600000))).state,'limited');
+          assert.equal(calls,3);
+          console.log('PASS: circuit reset on day rollover; daily quota blocks third claim');
           JS
       - name: Inspect Gemini model availability (no generation charge)
         env:
@@ -108,6 +125,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
+          curl --fail-with-body -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" https://api.cloudflare.com/client/v4/user/tokens/verify | jq -e '{token_id:.result.id,status:.result.status} | select(.status=="active")'
           cd autopilot
           token=$(openssl rand -hex 32)
           echo "::add-mask::$token"
