@@ -67,13 +67,13 @@ jobs:
           const DB={prepare(query){return {bind(...args){return {query,args,async run(){return {meta:{changes:Number(sql.prepare(query).run(...args).changes)}}}}}}},async batch(items){sql.exec('BEGIN');try{for(const i of items)sql.prepare(i.query).run(...i.args);sql.exec('COMMIT')}catch(e){sql.exec('ROLLBACK');throw e}}};
           const env={DB,AUTOPILOT_ENABLED:'true',AUTOPILOT_FREE_TIER_CONFIRMED:'true',GEMINI_API_KEY:'test'};
           let calls=0;
-          globalThis.fetch=async()=>{calls++;return new Response('{}',{status:429})};
+          globalThis.fetch=async(url)=>{if(url.includes('pages.dev'))return new Response('VÉRTICE');calls++;return new Response('{}',{status:429})};
           assert.equal((await pulse(env,date)).http,429);
           assert.equal(sql.prepare('SELECT state FROM audit').get().state,'quota');
           assert.equal((await pulse(env,new Date(+date+300000))).state,'limited');
           assert.equal(calls,1);
           console.log('PASS: actual SQLite circuit opened on quota; subsequent Gemini call blocked');
-          globalThis.fetch=async()=>{calls++;return Response.json({candidates:[{content:{parts:[{text:'INVENTORY'}]}}]})};
+          globalThis.fetch=async(url)=>{if(url.includes('pages.dev'))return new Response('VÉRTICE');calls++;return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({status:'ok',alert:'none',next_action:'monitor'})}]}}]})};
           const next=new Date(+date+86400000);
           for(let i=0;i<5;i++){
             const at=new Date(+next+i*250*60000);
@@ -82,18 +82,23 @@ jobs:
           }
           assert.equal((await pulse(env,new Date(+next+1005*60000))).state,'limited');
           assert.equal(calls,6);
+          const diagnosis=JSON.parse(sql.prepare("SELECT detail FROM audit WHERE day=? AND state='done' LIMIT 1").get('2026-12-10').detail);
+          assert.equal(diagnosis.health.http,200);
+          assert.equal(diagnosis.health.content_ok,true);
+          assert.equal(diagnosis.answer.status,'ok');
+          console.log('PASS: production health metrics and structured diagnosis persisted');
           console.log('PASS: five daily claims, one per cycle; sixth attempt blocked; circuit reset on day rollover');
           const failureDay=new Date(+next+86400000);
           let failures=0;
-          globalThis.fetch=async()=>{failures++;return new Response('{}',{status:503})};
+          globalThis.fetch=async(url)=>{if(url.includes('pages.dev'))return new Response('VÉRTICE');failures++;return new Response('{}',{status:503})};
           assert.equal((await pulse(env,failureDay)).state,'failed');
-          assert.equal(failures,2);
+          assert.equal(failures,1);
           assert.equal(sql.prepare('SELECT state FROM audit WHERE day=?').get('2026-12-11').state,'failed');
           assert.equal((await pulse(env,new Date(+failureDay+300000))).state,'limited');
-          assert.equal(failures,2);
-          globalThis.fetch=async()=>Response.json({candidates:[{content:{parts:[{text:'INVENTORY'}]}}]});
+          assert.equal(failures,1);
+          globalThis.fetch=async(url)=>url.includes('pages.dev')?new Response('VÉRTICE'):Response.json({candidates:[{content:{parts:[{text:JSON.stringify({status:'ok',alert:'none',next_action:'monitor'})}]}}]});
           assert.equal((await pulse(env,new Date(+failureDay+86400000))).state,'done');
-          console.log('PASS: two consecutive HTTP 503 attempts open circuit; next pulse blocked; next day recovers');
+          console.log('PASS: single HTTP 503 opens circuit without retry; next pulse blocked; next day recovers');
           JS
       - name: Inspect Gemini model availability (no generation charge)
         env:
@@ -150,4 +155,4 @@ jobs:
             sleep 5
           done
           cat /tmp/final.json
-          jq -e '.AUTOPILOT_ENABLED==true and .storage=="Durable Object SQLite" and .daily_limit==5 and (.audit|any(.id=="2026-12-09:5989545" and .state=="done") and any(.id=="2026-12-09:5989546" and .state=="done"))' /tmp/final.json
+          jq -e '.AUTOPILOT_ENABLED==true and .storage=="Durable Object SQLite" and .daily_limit==5 and has("last_cron_heartbeat") and has("next_eligible_at") and (.audit|any(.id=="2026-12-09:5989545" and .state=="done") and any(.id=="2026-12-09:5989546" and .state=="done"))' /tmp/final.json

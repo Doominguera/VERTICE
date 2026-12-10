@@ -6,20 +6,22 @@ export function phase(date) {
 }
 export async function pulse(env,date=new Date(),test=false){
  const s=phase(date), now=date.toISOString();
- if((!test&&env.AUTOPILOT_ENABLED!=="true")||env.AUTOPILOT_FREE_TIER_CONFIRMED!=="true")return {state:"disabled"};
- if(s.phase!=="active"&&!test)return s;
- if(test&&s.cycle===0)s.cycle=1;
+ if((env.AUTOPILOT_ENABLED!=="true")||env.AUTOPILOT_FREE_TIER_CONFIRMED!=="true")return {state:"disabled"};
+ if(s.phase!=="active")return s;
  const slot=Math.floor(date.getTime()/300000), key=s.day+":"+slot;
  const claim=await env.DB.prepare("INSERT OR IGNORE INTO audit(id,day,cycle,stamp,state) SELECT ?,?,?,?,'claimed' WHERE (SELECT count(*) FROM audit WHERE day=?)<"+DAILY_LIMIT+" AND NOT EXISTS(SELECT 1 FROM audit WHERE day=? AND cycle=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE day=? AND state IN ('quota','failed','claimed'))").bind(key,s.day,s.cycle,now,s.day,s.day,s.cycle,s.day).run();
  if(!claim.meta.changes)return {state:"limited",...s};
  try{
  const model=env.AUTOPILOT_MODEL||"gemini-3.1-flash-lite", start=Date.now();
  if(!env.GEMINI_API_KEY)throw Error("missing key");
- let r; for(let attempt=0;attempt<2;attempt++){try{r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{method:"POST",headers:{"x-goog-api-key":env.GEMINI_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:"Return exactly INVENTORY to request an update to the operational inventory."}]}],generationConfig:{maxOutputTokens:32}}),signal:AbortSignal.timeout(20000)});if(r.status<500||attempt===1)break;}catch(e){if(attempt===1)throw e;} await new Promise(resolve=>setTimeout(resolve,1000*2**attempt));}
- if(!r.ok){await env.DB.prepare("UPDATE audit SET state=?,detail=? WHERE id=?").bind(r.status===429?"quota":"failed",JSON.stringify({http:r.status,model}),key).run();return {state:"failed",http:r.status};}
- const j=await r.json(), answer=j.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
- if(answer!=="INVENTORY")throw Error("invalid task");
- const detail=JSON.stringify({model,http:r.status,latency:Date.now()-start,answer,usage:j.usageMetadata});
+ const health={url:"https://vertice-dtu.pages.dev/",http:null,latency_ms:null,content_ok:false};
+ const healthStart=Date.now();
+ try {const page=await fetch(health.url,{redirect:"error",signal:AbortSignal.timeout(10000)});health.http=page.status;health.content_ok=(await page.text()).includes("VÉRTICE");}catch{health.error="health check failed";}finally{health.latency_ms=Date.now()-healthStart;}
+ const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{method:"POST",headers:{"x-goog-api-key":env.GEMINI_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:"Analyze these production health metrics only. Return concise JSON with status, alert and next_action (all strings). Do not execute actions. "+JSON.stringify(health)}]}],generationConfig:{responseMimeType:"application/json",maxOutputTokens:512}}),signal:AbortSignal.timeout(20000)});
+ if(!r.ok){await env.DB.prepare("UPDATE audit SET state=?,detail=? WHERE id=?").bind(r.status===429?"quota":"failed",JSON.stringify({http:r.status,model,health,source:test?"manual":"cron"}),key).run();return {state:"failed",http:r.status};}
+ const j=await r.json(), answer=JSON.parse(j.candidates?.[0]?.content?.parts?.[0]?.text??"null");
+ if(!answer||!["status","alert","next_action"].every(k=>typeof answer[k]==="string"))throw Error("invalid diagnosis");
+ const detail=JSON.stringify({model,http:r.status,latency:Date.now()-start,health,answer,source:test?"manual":"cron",usage:j.usageMetadata});
  await env.DB.batch([env.DB.prepare("INSERT INTO inventory(id,stamp,cycle) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp,cycle=excluded.cycle").bind("latest",now,s.cycle),env.DB.prepare("UPDATE audit SET state='done',detail=? WHERE id=?").bind(detail,key)]);
  return {state:"done",...s};
  }catch(e){await env.DB.prepare("UPDATE audit SET state='failed',detail=? WHERE id=?").bind("execution failure",key).run();return {state:"failed"};}
@@ -30,6 +32,7 @@ export class AutopilotState {
   const sql=ctx.storage.sql;
   sql.exec("CREATE TABLE IF NOT EXISTS audit(id TEXT PRIMARY KEY,day TEXT NOT NULL,cycle INTEGER NOT NULL,stamp TEXT NOT NULL,state TEXT NOT NULL,detail TEXT)");
   sql.exec("CREATE TABLE IF NOT EXISTS inventory(id TEXT PRIMARY KEY,stamp TEXT NOT NULL,cycle INTEGER NOT NULL)");
+  sql.exec("CREATE TABLE IF NOT EXISTS heartbeat(id TEXT PRIMARY KEY,stamp TEXT NOT NULL,result TEXT NOT NULL)");
   const prepare=(query)=>({bind:(...args)=>({query,args,run:async()=>{const cur=sql.exec(query,...args);return {meta:{changes:cur.rowsWritten}}}}),all:async()=>({results:sql.exec(query).toArray()})});
   this.db={prepare,batch:async(items)=>ctx.storage.transactionSync(()=>items.map(item=>sql.exec(item.query,...item.args).rowsWritten))};
  }
@@ -37,11 +40,21 @@ export class AutopilotState {
   const url=new URL(req.url);
   if(url.pathname==="/pulse"){
    const body=await req.json();
-   return Response.json(await pulse({...this.env,...body.config,DB:this.db},new Date(body.date),body.test));
+   const result=await pulse({...this.env,...body.config,DB:this.db},new Date(body.date),body.test);
+   if(!body.test)this.ctx.storage.sql.exec("INSERT INTO heartbeat VALUES ('cron',?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp,result=excluded.result WHERE excluded.stamp>=heartbeat.stamp",body.date,JSON.stringify(result));
+   return Response.json(result);
   }
   const config=await req.json();
-  const rows=await this.db.prepare("SELECT * FROM audit ORDER BY stamp DESC LIMIT 10").all();
-  return Response.json({AUTOPILOT_ENABLED:config.AUTOPILOT_ENABLED==="true",daily_limit:DAILY_LIMIT,cron:"*/5 * * * *",storage:"Durable Object SQLite",model:config.AUTOPILOT_MODEL,...phase(new Date()),audit:rows.results});
+  const now=new Date(), current=phase(now), sql=this.ctx.storage.sql;
+  const rows=await this.db.prepare("SELECT * FROM audit WHERE id IN ('2026-12-09:5989545','2026-12-09:5989546') OR id IN (SELECT id FROM audit ORDER BY stamp DESC LIMIT 10) ORDER BY stamp DESC").all();
+  const used=sql.exec("SELECT count(*) AS n FROM audit WHERE day=?",current.day).toArray()[0].n;
+  const heartbeat=sql.exec("SELECT stamp,result FROM heartbeat WHERE id='cron'").toArray()[0]??null;
+  const latest=sql.exec("SELECT * FROM audit WHERE state='done' AND json_valid(detail) AND json_extract(detail,'$.source')='cron' ORDER BY stamp DESC LIMIT 1").toArray()[0]??null;
+  const next=new Date((Math.floor(+now/300000)+1)*300000);
+  let nextWindow=null;
+  for(let i=0;i<288;i++){const at=new Date(+next+i*300000), s=phase(at);if(s.phase==="active"&&!sql.exec("SELECT 1 FROM audit WHERE day=? AND (cycle=? OR state IN ('quota','failed','claimed')) LIMIT 1",s.day,s.cycle).toArray().length&&sql.exec("SELECT count(*) AS n FROM audit WHERE day=?",s.day).toArray()[0].n<DAILY_LIMIT){nextWindow=at.toISOString();break;}}
+
+  return Response.json({AUTOPILOT_ENABLED:config.AUTOPILOT_ENABLED==="true",daily_limit:DAILY_LIMIT,cron:"*/5 * * * *",storage:"Durable Object SQLite",model:config.AUTOPILOT_MODEL,...current,quota_used:used,quota_remaining:Math.max(0,DAILY_LIMIT-used),last_cron_heartbeat:heartbeat,last_operational_result:latest,next_cron_at:next.toISOString(),next_eligible_at:config.AUTOPILOT_ENABLED==="true"?nextWindow:null,audit:rows.results});
  }
 }
 function state(env){return env.STATE.get(env.STATE.idFromName("singleton"))}
