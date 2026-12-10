@@ -2,7 +2,7 @@ name: Autopilot Cloudflare staging
 on:
   push:
     branches: [main]
-    paths: ['autopilot/worker.mjs','autopilot/schema.sql','.github/workflows/autopilot-cloudflare.yml']
+    paths: ['autopilot/worker.mjs','autopilot/schema.sql','autopilot/wrangler.toml','.github/workflows/autopilot-cloudflare.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -64,3 +64,26 @@ jobs:
             if [ "$status" != 200 ]; then failed=1; fi
           done
           test "${failed:-0}" = 0
+      - name: Provision D1 and deploy disabled Worker
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FREE_CONFIRMED: ${{ vars.AUTOPILOT_FREE_TIER_CONFIRMED }}
+        run: |
+          set -euo pipefail
+          cd autopilot
+          npx --yes wrangler@4 d1 list --json > /tmp/d1-list.json
+          id=$(jq -r '.[] | select(.name=="vertice-autopilot") | .uuid' /tmp/d1-list.json)
+          if [ -z "$id" ]; then
+            npx --yes wrangler@4 d1 create vertice-autopilot
+            npx --yes wrangler@4 d1 list --json > /tmp/d1-list.json
+            id=$(jq -r '.[] | select(.name=="vertice-autopilot") | .uuid' /tmp/d1-list.json)
+          fi
+          [[ "$id" =~ ^[0-9a-f-]{36}$ ]]
+          sed -i "s/REPLACE_D1_ID/$id/" wrangler.toml
+          npx --yes wrangler@4 d1 execute vertice-autopilot --remote --file=schema.sql
+          token=$(openssl rand -hex 32)
+          echo "::add-mask::$token"
+          npx --yes wrangler@4 deploy
+          printf '%s' "$GEMINI_API_KEY" | npx --yes wrangler@4 secret put GEMINI_API_KEY
+          printf '%s' "$token" | npx --yes wrangler@4 secret put STATUS_TOKEN
+          echo "Worker deployed disabled; activation requires verified free tier and end-to-end tests"
