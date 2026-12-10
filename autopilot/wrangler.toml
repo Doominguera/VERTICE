@@ -1,0 +1,14 @@
+name = "vertice-autopilot"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+[vars]
+AUTOPILOT_ENABLED = "false"
+AUTOPILOT_FREE_TIER_CONFIRMED = "false"
+AUTOPILOT_MODEL = "gemini-3.1-flash-lite"
+[triggers]
+crons = ["*/5 * * * *"]
+[[d1_databases]]
+binding = "DB"
+database_name = "vertice-autopilot"
+database_id = "REPLACE_D1_ID"
