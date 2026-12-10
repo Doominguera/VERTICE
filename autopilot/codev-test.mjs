@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {AutopilotState,PROPOSAL_SCHEMA,verifyBridge} from './worker.mjs';
+import {AutopilotState,PROPOSAL_SCHEMA,verifyBridge,validEdits} from './worker.mjs';
 const db=new DatabaseSync(':memory:');
 const sql={exec(q,...args){const st=db.prepare(q);if(/^\s*(SELECT|PRAGMA)/i.test(q))return {toArray:()=>st.all(...args)};return {rowsWritten:Number(st.run(...args).changes)}}};
 const ctx={storage:{sql,transactionSync:f=>f()}};
-db.exec(PROPOSAL_SCHEMA.replace(',priority INTEGER NOT NULL DEFAULT 2,github_ref TEXT,updated_at TEXT',''));
+db.exec(PROPOSAL_SCHEMA.replace(',edits TEXT','').replace(',priority INTEGER NOT NULL DEFAULT 2,github_ref TEXT,updated_at TEXT',''));
 const state=new AutopilotState(ctx,{});
 for(const id of ['2026-12-09:5989545','2026-12-09:5989546'])db.prepare("INSERT INTO audit VALUES (?, '2026-12-09',1,'now','done',NULL)").run(id);
 db.exec("INSERT INTO proposals(proposal_id,created_at,day,cycle,area,target_files,problem,proposed_change,validation_criteria,risk_level) VALUES('p','now','day',1,'ui','[]','problem','change','test','low')");
@@ -16,3 +16,9 @@ assert.equal((await (await call('/proposals',{status:'proposed'})).json()).propo
 assert.equal(db.prepare('SELECT count(*) n FROM audit').get().n,2);
 assert.equal(await verifyBridge('invalid'),false);
 console.log('PASS: additive migration, historical audit, filtered proposals, feedback transition and invalid OIDC rejection');
+
+assert.ok(db.prepare('PRAGMA table_info(proposals)').all().some(c=>c.name==='edits'));
+for(const path of ['.github/a.js','autopilot/a.js','src/../a.js','src/secret.js'])assert.equal(validEdits([{path,before:'a',after:'b'}]),false);
+assert.equal(validEdits([{path:'index.html',before:'a',after:'b'.repeat(17000)}]),false);
+assert.equal(validEdits([{path:'index.html',before:'a',after:'b'}]),true);
+console.log('PASS: additive edits migration and declarative replacement allowlist');
