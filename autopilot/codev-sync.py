@@ -1,5 +1,7 @@
 import json,os,subprocess,pathlib,sys,tempfile,re
 from patch_engine import digest,apply
+from sandbox_runner import run,MODE
+import shutil
 def cmd(*a): return subprocess.check_output(a,text=True).strip()
 def request(path,payload=None):
  a=['curl','-sS','--max-time','20','-w','\n%{http_code}','-H','Authorization: Bearer '+os.environ['STATUS_TOKEN'],'-H','Content-Type: application/json']
@@ -36,16 +38,17 @@ elif mode=='test':
  for item in data['items']:
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d);subprocess.run(['git','clone','--quiet','--no-hardlinks','.',d],check=True);subprocess.run(['git','-C',d,'checkout','--detach',base],check=True)
-   trusted=folder/'trusted-ui.mjs';trusted.write_bytes(pathlib.Path('tests/app-ui.test.mjs').read_bytes())
-   try:
-    apply(root,base,item['edits'],item['hash'])
-    r=subprocess.run(['node',str(trusted)],cwd=root,capture_output=True,text=True,timeout=30,env={'PATH':os.environ['PATH'],'HOME':d});log=r.stdout+r.stderr
-    if r.returncode:raise ValueError(log)
-    for e in item['edits']:
-     if e['path'].endswith(('.js','.mjs')):log+=subprocess.check_output(['node','--check',str(root/e['path'])],stderr=subprocess.STDOUT,text=True,timeout=10)
-    ok=True
-   except Exception as e:ok=False;log=str(e)
-   results.append(dict(hash=item['hash'],ok=ok,log=log[-3500:]))
+   with tempfile.TemporaryDirectory() as td:
+    trusted=pathlib.Path(td)
+    shutil.copyfile('tests/app-ui.test.mjs',trusted/'app-ui.test.mjs')
+    shutil.copyfile('autopilot/run-isolated.mjs',trusted/'run-isolated.mjs')
+    try:
+     apply(root,base,item['edits'],item['hash'])
+     shutil.rmtree(root/'.git')
+     code,log=run(root,trusted)
+     ok=code==0
+    except Exception as e:ok=False;log=type(e).__name__+': '+str(e)
+    results.append(dict(hash=item['hash'],package_sha256=item['hash'],base_sha=base,sandbox_mode=MODE,status='passed' if ok else 'failed',ok=ok,log=log[-3500:]))
  report.write_text(json.dumps(dict(base=base,results=results)))
 elif mode=='publish':
  data=json.loads(package.read_text());base=data['base'];assert cmd('git','rev-parse','HEAD')==base
@@ -53,8 +56,9 @@ elif mode=='publish':
   r=json.loads(report.read_text());assert r['base']==base
   for item in data['items']:
    p=item['p'];h=digest(base,item['edits']);assert h==item['hash'];result=next(x for x in r['results'] if x['hash']==h)
-   if not result['ok']:feedback(p,'rejected',item['url'],result['log']);continue
-   raise RuntimeError('Publication blocked pending independent sandbox attestation');b=branch(p);cmd('git','checkout','--detach',base);apply('.',base,item['edits'],h)
+   if result.get('base_sha')!=base or result.get('package_sha256')!=h or result.get('sandbox_mode')!=MODE:raise ValueError('sandbox attestation mismatch')
+   if result.get('status')!='passed' or result.get('ok') is not True:feedback(p,'rejected',item['url'],result['log']);continue
+   b=branch(p);cmd('git','checkout','--detach',base);apply('.',base,item['edits'],h)
    cmd('git','add','--',*[e['path'] for e in item['edits']]);cmd('git','-c','user.name=VERTICE bot','-c','user.email=bot@users.noreply.github.com','commit','-m','Proposal '+p['proposal_id'])
    cmd('git','push','origin','HEAD:refs/heads/'+b)
    prs=json.loads(cmd('gh','pr','list','--head',b,'--base','main','--json','url'))
