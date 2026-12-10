@@ -2,6 +2,7 @@ import json,os,subprocess,pathlib,sys,tempfile,re
 from patch_engine import digest,apply
 from sandbox_runner import run,MODE
 import shutil
+from report_gate import approved
 def cmd(*a): return subprocess.check_output(a,text=True).strip()
 def request(path,payload=None):
  a=['curl','-sS','--max-time','20','-w','\n%{http_code}','-H','Authorization: Bearer '+os.environ['STATUS_TOKEN'],'-H','Content-Type: application/json']
@@ -14,11 +15,11 @@ def feedback(p,state,url,log):
  request('/proposals/feedback',dict(proposal_id=p['proposal_id'],status=state,github_ref=url,validation_log=log[-3500:]))
 def branch(p):
  i=p['proposal_id']
- if not re.fullmatch('[A-Za-z0-9_-]{1,100}',i): raise ValueError('proposal id')
- return 'autopilot/proposal-'+i
+ if not re.fullmatch('[A-Za-z0-9_:-]{1,100}',i): raise ValueError('proposal id')
+ return 'autopilot/proposal-'+i.replace(':','-')
 mode=sys.argv[1]; folder=pathlib.Path(os.environ['RUNNER_TEMP']); package=folder/'package.json';report=folder/'report.json'
 if mode=='prepare':
- request('/status');ps=request('/proposals')['proposals'];base=cmd('git','rev-parse','HEAD');items=[]
+ status=request('/status');print(json.dumps({k:status.get(k) for k in ('day','cycle','phase','quota_used','quota_remaining','last_cron_heartbeat','last_operational_result','proposals_summary')},ensure_ascii=False));ps=request('/proposals')['proposals'];base=cmd('git','rev-parse','HEAD');items=[]
  for p in ps:
   if p['status'] not in ('proposed','in_validation'):continue
   branch(p);title='AUTOPILOT proposal '+p['proposal_id']
@@ -56,8 +57,7 @@ elif mode=='publish':
   r=json.loads(report.read_text());assert r['base']==base
   for item in data['items']:
    p=item['p'];h=digest(base,item['edits']);assert h==item['hash'];result=next(x for x in r['results'] if x['hash']==h)
-   if result.get('base_sha')!=base or result.get('package_sha256')!=h or result.get('sandbox_mode')!=MODE:raise ValueError('sandbox attestation mismatch')
-   if result.get('status')!='passed' or result.get('ok') is not True:feedback(p,'rejected',item['url'],result['log']);continue
+   if not approved(result,base,h):feedback(p,'rejected',item['url'],result['log']);continue
    b=branch(p);cmd('git','checkout','--detach',base);apply('.',base,item['edits'],h)
    cmd('git','add','--',*[e['path'] for e in item['edits']]);cmd('git','-c','user.name=VERTICE bot','-c','user.email=bot@users.noreply.github.com','commit','-m','Proposal '+p['proposal_id'])
    cmd('git','push','origin','HEAD:refs/heads/'+b)

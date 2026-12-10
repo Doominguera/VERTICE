@@ -10,7 +10,7 @@ for(const id of ['2026-12-09:5989545','2026-12-09:5989546'])db.prepare("INSERT I
 db.exec("INSERT INTO proposals(proposal_id,created_at,day,cycle,area,target_files,problem,proposed_change,validation_criteria,risk_level) VALUES('p','now','day',1,'ui','[]','problem','change','test','low')");
 const call=(path,body)=>state.fetch(new Request('https://internal'+path,{method:'POST',body:JSON.stringify(body)}));
 assert.equal((await (await call('/proposals',{status:'proposed'})).json()).proposals[0].priority,2);
-assert.equal((await call('/proposals/feedback',{proposal_id:'p',status:'applied',github_ref:'https://github.com/Doominguera/VERTICE/issues/1',validation_log:'test'})).status,409);
+assert.equal((await call('/proposals/feedback',{proposal_id:'p',status:'applied',github_ref:'https://github.com/Doominguera/VERTICE/pull/1',validation_log:'Merge SHA: '+'a'.repeat(40)})).status,409);
 assert.equal((await call('/proposals/feedback',{proposal_id:'p',status:'in_validation',github_ref:'https://github.com/Doominguera/VERTICE/issues/1',validation_log:'test'})).status,200);
 assert.equal((await (await call('/proposals',{status:'proposed'})).json()).proposals.length,0);
 assert.equal(db.prepare('SELECT count(*) n FROM audit').get().n,2);
@@ -43,3 +43,16 @@ try{
  assert.equal((await loadBridgeKeys())[0].kid,'test');
 }finally{globalThis.fetch=originalFetch}
 console.log('PASS: JWKS same-origin redirect, external rejection and discovery fallback');
+
+const pr='https://github.com/Doominguera/VERTICE/pull/1';
+const fb=(status,github_ref=pr,validation_log='test',proposal_id='p')=>call('/proposals/feedback',{proposal_id,status,github_ref,validation_log});
+assert.equal((await fb('validated','https://example.org/pull/1')).status,400);
+assert.equal((await fb('validated')).status,200);
+assert.equal((await fb('rejected')).status,409);
+assert.equal((await fb('applied')).status,400);
+assert.equal((await fb('applied',pr,'Merge SHA: '+'a'.repeat(40))).status,200);
+assert.equal((await fb('in_validation')).status,409);
+db.exec("INSERT INTO proposals(proposal_id,created_at,day,cycle,area,target_files,problem,proposed_change,validation_criteria,risk_level) VALUES('q','now','day',1,'ui','[]','other','change','test','low')");
+assert.equal((await fb('rejected',pr,'failed','q')).status,200);
+assert.equal((await fb('validated',pr,'test','q')).status,409);
+console.log('PASS: feedback validated applied rejected and invalid references/transitions');

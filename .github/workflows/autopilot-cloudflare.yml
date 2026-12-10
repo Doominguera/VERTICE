@@ -108,6 +108,7 @@ jobs:
         run: |
           node autopilot/codev-test.mjs
           python3 autopilot/patch-test.py
+          python3 autopilot/report-gate-test.py
       - name: Test isolated Docker sandbox
         run: |
           docker pull node:22-alpine

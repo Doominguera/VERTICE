@@ -61,6 +61,8 @@ export class AutopilotState {
    let b;try{b=await req.json()}catch{return Response.json({error:"invalid JSON"},{status:400})}
    if(!b||typeof b.github_ref!=="string"||!/^https:\/\/github\.com\/Doominguera\/VERTICE\/(issues|pull|actions\/runs)\/[0-9]+$/.test(b.github_ref))return Response.json({error:"invalid github_ref"},{status:400});
    if(typeof b.proposal_id!=="string"||!["in_validation","validated","rejected","applied"].includes(b.status)||typeof b.validation_log!=="string"||!b.validation_log.trim()||b.validation_log.length>4000)return Response.json({error:"invalid feedback"},{status:400});
+   if(["validated","applied"].includes(b.status)&&!/^https:\/\/github\.com\/Doominguera\/VERTICE\/pull\/[0-9]+$/.test(b.github_ref))return Response.json({error:"PR required"},{status:400});
+   if(b.status==="applied"&&!/^Merge SHA: [a-f0-9]{40}$/.test(b.validation_log))return Response.json({error:"invalid merge SHA"},{status:400});
    const allowed={in_validation:["proposed","in_validation"],validated:["in_validation"],rejected:["proposed","in_validation"],applied:["validated"]}[b.status];
    const changed=db.exec("UPDATE proposals SET status=?,validation_log=?,github_ref=?,updated_at=? WHERE proposal_id=? AND status IN ("+allowed.map(()=>"?").join(",")+")",b.status,b.validation_log,b.github_ref,new Date().toISOString(),b.proposal_id,...allowed).rowsWritten;
    return Response.json({updated:changed},{status:changed?200:409});
