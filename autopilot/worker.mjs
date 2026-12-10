@@ -81,18 +81,27 @@ export class AutopilotState {
 function state(env){return env.STATE.get(env.STATE.idFromName("singleton"))}
 function config(env){return {AUTOPILOT_ENABLED:env.AUTOPILOT_ENABLED,AUTOPILOT_FREE_TIER_CONFIRMED:env.AUTOPILOT_FREE_TIER_CONFIRMED,AUTOPILOT_MODEL:env.AUTOPILOT_MODEL}}
 function remotePulse(env,date,test=false){return state(env).fetch("https://internal/pulse",{method:"POST",body:JSON.stringify({date:date.toISOString(),test,config:config(env)})})}
-export async function verifyBridge(token, now=Date.now()){
+export async function bridgeReason(token,now=Date.now()){
+ let stage="malformed_jwt";
  try{
-  if(typeof token!=="string"||token.length>16000)return false;
-  const parts=token.split(".");if(parts.length!==3)return false;
+  if(typeof token!=="string"||token.length>16000)return stage;
+  const parts=token.split(".");if(parts.length!==3||parts.some(p=>! /^[A-Za-z0-9_-]+$/.test(p)))return stage;
   const bytes=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/").padEnd(Math.ceil(s.length/4)*4,"=")),c=>c.charCodeAt(0));
   const decode=s=>JSON.parse(new TextDecoder().decode(bytes(s)));
   const h=decode(parts[0]),c=decode(parts[1]),t=Math.floor(now/1000);
-  if(h.alg!=="RS256"||typeof h.kid!=="string"||c.iss!=="https://token.actions.githubusercontent.com"||c.aud!=="vertice-codev"||c.repository!=="Doominguera/VERTICE"||c.repository_id!=="1490530289"||c.ref!=="refs/heads/main"||c.workflow_ref!=="Doominguera/VERTICE/.github/workflows/autopilot-codev-validator.yml@refs/heads/main"||!["schedule","workflow_dispatch","push","workflow_run"].includes(c.event_name)||!Number.isFinite(c.exp)||!Number.isFinite(c.nbf)||!Number.isFinite(c.iat)||c.exp<=t||c.nbf>t+30||c.iat>t+30||t-c.iat>600)return false;
-  const r=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{redirect:"error",signal:AbortSignal.timeout(5000)});if(!r.ok){console.warn("OIDC JWKS HTTP",r.status);return false;}
-  const jwk=(await r.json()).keys.find(k=>k.kid===h.kid&&k.kty==="RSA");if(!jwk){console.warn("OIDC key not found");return false;}
-  const key=await crypto.subtle.importKey("jwk",jwk,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
-  return await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,bytes(parts[2]),new TextEncoder().encode(parts[0]+"."+parts[1]));
- }catch(e){console.warn("OIDC verification exception",e?.name);return false}
+  const workflow="Doominguera/VERTICE/.github/workflows/autopilot-codev-validator.yml@refs/heads/main";
+  if(h.alg!=="RS256"||typeof h.kid!=="string"||c.iss!=="https://token.actions.githubusercontent.com"||c.aud!=="vertice-codev"||c.repository!=="Doominguera/VERTICE"||c.repository_id!=="1490530289"||c.ref!=="refs/heads/main"||c.workflow_ref!==workflow||(c.job_workflow_ref!==undefined&&c.job_workflow_ref!==workflow)||!["schedule","workflow_dispatch","push","workflow_run"].includes(c.event_name))return "claim_mismatch";
+  if(!Number.isFinite(c.exp)||!Number.isFinite(c.nbf)||!Number.isFinite(c.iat)||c.exp<=t||c.nbf>t+30||c.iat>t+30||t-c.iat>600)return "time_window";
+  stage="jwks_fetch_failed";
+  const r=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{headers:{"User-Agent":"VERTICE-OIDC/1.0","Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(5000)});
+  if(!r.ok)return stage;
+  const jwk=(await r.json()).keys.find(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig"));
+  if(!jwk)return "kid_not_found";
+  stage="key_import_failed";
+  const key=await crypto.subtle.importKey("jwk",{kty:jwk.kty,n:jwk.n,e:jwk.e,alg:"RS256",ext:true},{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+  stage="invalid_sig";
+  return await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,bytes(parts[2]),new TextEncoder().encode(parts[0]+"."+parts[1]))?null:stage;
+ }catch{return stage}
 }
-export default {scheduled(event,env,ctx){ctx.waitUntil(remotePulse(env,new Date(event.scheduledTime)));},async fetch(req,env){const path=new URL(req.url).pathname;if(!["/status","/pulse-test","/proposals","/proposals/feedback"].includes(path))return new Response("Not found",{status:404});const auth=req.headers.get("Authorization")||"";const shared=!!env.STATUS_TOKEN&&auth==="Bearer "+env.STATUS_TOKEN;const bridge=["/status","/proposals","/proposals/feedback"].includes(path)&&auth.startsWith("Bearer ")&&!shared&&await verifyBridge(auth.slice(7));if(!shared&&!bridge)return new Response("Unauthorized",{status:401});if(path==="/proposals"||path==="/proposals/feedback"){if(req.method!==(path==="/proposals"?"GET":"POST"))return new Response("Method not allowed",{status:405});return state(env).fetch("https://internal"+path,{method:"POST",body:path==="/proposals"?JSON.stringify({status:new URL(req.url).searchParams.get("status")}):await req.text()});}if(path==="/pulse-test"){if(req.method!=="POST")return new Response("Method not allowed",{status:405});return remotePulse(env,new Date(),true);}return state(env).fetch("https://internal/status",{method:"POST",body:JSON.stringify(config(env))});}};
+export async function verifyBridge(token,now=Date.now()){return (await bridgeReason(token,now))===null}
+export default {scheduled(event,env,ctx){ctx.waitUntil(remotePulse(env,new Date(event.scheduledTime)));},async fetch(req,env){const path=new URL(req.url).pathname;if(!["/status","/pulse-test","/proposals","/proposals/feedback"].includes(path))return new Response("Not found",{status:404});const auth=req.headers.get("Authorization")||"";const shared=!!env.STATUS_TOKEN&&auth==="Bearer "+env.STATUS_TOKEN;const reason=["/status","/proposals","/proposals/feedback"].includes(path)&&auth.startsWith("Bearer ")&&!shared?await bridgeReason(auth.slice(7)):"unauthorized";if(!shared&&reason!==null)return Response.json({error:reason},{status:401});if(path==="/proposals"||path==="/proposals/feedback"){if(req.method!==(path==="/proposals"?"GET":"POST"))return new Response("Method not allowed",{status:405});return state(env).fetch("https://internal"+path,{method:"POST",body:path==="/proposals"?JSON.stringify({status:new URL(req.url).searchParams.get("status")}):await req.text()});}if(path==="/pulse-test"){if(req.method!=="POST")return new Response("Method not allowed",{status:405});return remotePulse(env,new Date(),true);}return state(env).fetch("https://internal/status",{method:"POST",body:JSON.stringify(config(env))});}};

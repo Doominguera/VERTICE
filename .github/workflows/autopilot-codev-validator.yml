@@ -1,8 +1,5 @@
 name: VERTICE Codevelopment validator
 on:
-  push:
-    branches: [main]
-    paths: ['autopilot/codev-sync.py', 'tests/**', '.github/workflows/autopilot-codev-validator.yml']
   workflow_dispatch:
   schedule:
     - cron: '17 */4 * * *'
@@ -54,6 +51,6 @@ jobs:
           for endpoint in status proposals; do
             code=$(curl -sS --max-time 20 -o /tmp/codev-$endpoint.json -w "%{http_code}" -H "Authorization: Bearer $STATUS_TOKEN" "https://vertice-autopilot.gabrieldomingos724.workers.dev/$endpoint")
             echo "GET /$endpoint HTTP $code"
-            test "$code" = 200
+            if [ "$code" != 200 ]; then jq -r '.error // "unknown"' /tmp/codev-$endpoint.json || true; exit 1; fi
           done
           python3 autopilot/codev-sync.py
