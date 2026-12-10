@@ -1,0 +1,25 @@
+export function phase(date) {
+ const local=new Date(date.getTime()-10800000), day=local.toISOString().slice(0,10), m=local.getUTCHours()*60+local.getUTCMinutes();
+ for(let i=0;i<5;i++){const start=i*250;if(m>=start&&m<start+240)return {day,cycle:i+1,phase:"active"};if(i<4&&m>=start+240&&m<start+250)return {day,cycle:i+1,phase:"pause"};}
+ return {day,cycle:0,phase:"idle"};
+}
+export async function pulse(env,date=new Date()){
+ const s=phase(date), now=date.toISOString();
+ if(env.AUTOPILOT_ENABLED!=="true"||env.AUTOPILOT_FREE_TIER_CONFIRMED!=="true")return {state:"disabled"};
+ if(s.phase!=="active")return s;
+ const slot=Math.floor(date.getTime()/300000), key=s.day+":"+slot;
+ const claim=await env.DB.prepare("INSERT OR IGNORE INTO audit(id,day,cycle,stamp,state) SELECT ?,?,?,?,'claimed' WHERE (SELECT count(*) FROM audit WHERE day=?)<5 AND NOT EXISTS(SELECT 1 FROM audit WHERE day=? AND state IN ('quota','failed','claimed'))").bind(key,s.day,s.cycle,now,s.day,s.day).run();
+ if(!claim.meta.changes)return {state:"limited",...s};
+ try{
+ const model="gemini-3.1-flash-lite", start=Date.now();
+ if(!env.GEMINI_API_KEY)throw Error("missing key");
+ const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",{method:"POST",headers:{"x-goog-api-key":env.GEMINI_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({contents:[{parts:[{text:"Return exactly INVENTORY to request an update to the operational inventory."}]}],generationConfig:{maxOutputTokens:32}}),signal:AbortSignal.timeout(20000)});
+ if(!r.ok){await env.DB.prepare("UPDATE audit SET state=?,detail=? WHERE id=?").bind(r.status===429?"quota":"failed",JSON.stringify({http:r.status,model}),key).run();return {state:"failed",http:r.status};}
+ const j=await r.json(), answer=j.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+ if(answer!=="INVENTORY")throw Error("invalid task");
+ const detail=JSON.stringify({model,http:r.status,latency:Date.now()-start,answer,usage:j.usageMetadata});
+ await env.DB.batch([env.DB.prepare("INSERT INTO inventory(id,stamp,cycle) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp,cycle=excluded.cycle").bind("latest",now,s.cycle),env.DB.prepare("UPDATE audit SET state='done',detail=? WHERE id=?").bind(detail,key)]);
+ return {state:"done",...s};
+ }catch(e){await env.DB.prepare("UPDATE audit SET state='failed',detail=? WHERE id=?").bind("execution failure",key).run();return {state:"failed"};}
+}
+export default {scheduled(event,env,ctx){ctx.waitUntil(pulse(env,new Date(event.scheduledTime)));},async fetch(req,env){if(new URL(req.url).pathname!=="/status")return new Response("Not found",{status:404});if(!env.STATUS_TOKEN||req.headers.get("Authorization")!=="Bearer "+env.STATUS_TOKEN)return new Response("Unauthorized",{status:401});const rows=await env.DB.prepare("SELECT * FROM audit ORDER BY stamp DESC LIMIT 10").all();return Response.json({enabled:env.AUTOPILOT_ENABLED==="true",...phase(new Date()),audit:rows.results});}};
