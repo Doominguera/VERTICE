@@ -32,6 +32,7 @@ jobs:
           node-version: '22'
       - name: Baseline checks
         run: |
+          node tests/app-ui.test.mjs
           node --check autopilot/worker.mjs
           python3 -m py_compile autopilot/engine.py
           python3 -c 'import re,pathlib; pathlib.Path("/tmp/ui.js").write_text(re.search(r"<script>(.*?)</script>",pathlib.Path("index.html").read_text(),re.S).group(1))'
@@ -44,10 +45,11 @@ jobs:
           STATUS_TOKEN: ${{ secrets.STATUS_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$STATUS_TOKEN" ]; then
+          if true; then
             STATUS_TOKEN=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=vertice-codev" | jq -er .value)
             echo "::add-mask::$STATUS_TOKEN"
             export STATUS_TOKEN
+            python3 -c 'import os,json,base64; p=os.environ["STATUS_TOKEN"].split(".")[1]; c=json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4))); print("OIDC claims",json.dumps({k:c.get(k) for k in ["iss","aud","repository","repository_id","ref","workflow_ref","job_workflow_ref","event_name","iat","nbf","exp"]}))'
           fi
           for endpoint in status proposals; do
             code=$(curl -sS --max-time 20 -o /tmp/codev-$endpoint.json -w "%{http_code}" -H "Authorization: Bearer $STATUS_TOKEN" "https://vertice-autopilot.gabrieldomingos724.workers.dev/$endpoint")
