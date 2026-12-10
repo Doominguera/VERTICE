@@ -73,7 +73,9 @@ jobs:
           assert.equal((await pulse(env,date)).http,429);
           assert.equal(sql.prepare('SELECT state FROM audit').get().state,'quota');
           assert.equal((await pulse(env,new Date(+date+300000))).state,'limited');
+          assert.equal((await pulse(env,new Date(+date+250*60000))).state,'limited');
           assert.equal(calls,1);
+          console.log('PASS: HTTP 429 blocks subsequent cycles until day rollover');
           console.log('PASS: actual SQLite circuit opened on quota; subsequent Gemini call blocked');
           globalThis.fetch=async(url)=>{if(url.includes('pages.dev'))return new Response('VÉRTICE');calls++;return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({health:{status:'ok',alert:'none',next_action:'monitor'},proposal:{area:'tests',target_files:['index.html'],problem:'missing tests',proposed_change:'add navigation tests',validation_criteria:'navigation passes',risk_level:'low',priority:1}})}]}}]})};
           const next=new Date(+date+86400000);
@@ -101,8 +103,10 @@ jobs:
           assert.equal((await pulse(env,new Date(+failureDay+300000))).state,'limited');
           assert.equal(failures,1);
           globalThis.fetch=async(url)=>url.includes('pages.dev')?new Response('VÉRTICE'):Response.json({candidates:[{content:{parts:[{text:JSON.stringify({health:{status:'ok',alert:'none',next_action:'monitor'},proposal:{area:'tests',target_files:['index.html'],problem:'missing tests',proposed_change:'add navigation tests',validation_criteria:'navigation passes',risk_level:'low',priority:1}})}]}}]});
+          assert.equal((await pulse(env,new Date(+failureDay+250*60000))).state,'done');
+          assert.equal((await pulse(env,new Date(+failureDay+255*60000))).state,'limited');
           assert.equal((await pulse(env,new Date(+failureDay+86400000))).state,'done');
-          console.log('PASS: single HTTP 503 opens circuit without retry; next pulse blocked; next day recovers');
+          console.log('PASS: HTTP 503 blocks same cycle without retry and recovers next cycle same day');
           JS
       - name: Test proposal endpoints and migration
         run: |

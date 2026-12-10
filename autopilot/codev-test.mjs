@@ -74,3 +74,6 @@ try{
  assert.equal(domExcerpt('<nav class="x">VÉRTICE</nav>'),'<nav class="x">');
 }finally{globalThis.fetch=originalFetch}
 console.log('PASS: health success, same-origin redirect, external rejection, safe errors and literal DOM excerpt');
+
+assert.equal(domExcerpt('<nav>one</nav><nav>two</nav><button id="unique">x</button>'),'<button id="unique">');
+console.log('PASS: DOM excerpt excludes nonunique tags');
