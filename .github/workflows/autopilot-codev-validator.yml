@@ -1,5 +1,8 @@
 name: VERTICE Codevelopment validator
 on:
+  push:
+    branches: [main]
+    paths: ['autopilot/codev-sync.py', 'tests/**', '.github/workflows/autopilot-codev-validator.yml']
   workflow_dispatch:
   schedule:
     - cron: '17 */4 * * *'
@@ -46,4 +49,9 @@ jobs:
             echo "::add-mask::$STATUS_TOKEN"
             export STATUS_TOKEN
           fi
+          for endpoint in status proposals; do
+            code=$(curl -sS --max-time 20 -o /tmp/codev-$endpoint.json -w "%{http_code}" -H "Authorization: Bearer $STATUS_TOKEN" "https://vertice-autopilot.gabrieldomingos724.workers.dev/$endpoint")
+            echo "GET /$endpoint HTTP $code"
+            test "$code" = 200
+          done
           python3 autopilot/codev-sync.py
