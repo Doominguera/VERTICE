@@ -34,6 +34,24 @@ jobs:
           }
           console.log('PASS: 1440 simulated minutes, five cycles and four pauses');
           JS
+      - name: Test persistent SQLite claim and checkpoint
+        run: |
+          python3 - <<'PY'
+          import sqlite3,tempfile,pathlib
+          with tempfile.TemporaryDirectory() as d:
+              p=pathlib.Path(d)/"state.db"
+              a=sqlite3.connect(p)
+              a.executescript(pathlib.Path("autopilot/schema.sql").read_text())
+              a.execute("INSERT INTO audit VALUES ('slot','day',1,'now','claimed',NULL)")
+              a.commit(); a.close()
+              b=sqlite3.connect(p)
+              assert b.execute("INSERT OR IGNORE INTO audit VALUES ('slot','day',1,'now','claimed',NULL)").rowcount==0
+              b.execute("UPDATE audit SET state='done' WHERE id='slot'")
+              b.commit(); b.close()
+              c=sqlite3.connect(p)
+              assert c.execute("SELECT state FROM audit WHERE id='slot'").fetchone()==('done',)
+              print("PASS: SQLite checkpoint persisted across reopen; duplicate claim rejected")
+          PY
       - name: Inspect Gemini model availability (no generation charge)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -53,6 +71,26 @@ jobs:
           names=[m["name"].removeprefix("models/") for m in models if "generateContent" in m.get("supportedGenerationMethods",[])]
           print("Configured model accepted:",os.environ.get("AUTOPILOT_MODEL") in names)
           print("Flash-Lite candidates:",[n for n in names if "flash-lite" in n])
+          PY
+      - name: Gemini generation smoke test
+        if: vars.AUTOPILOT_FREE_TIER_CONFIRMED == 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,json,time,urllib.request,urllib.error
+          model="gemini-3.1-flash-lite"
+          data={"contents":[{"parts":[{"text":"Return exactly INVENTORY"}]}],"generationConfig":{"maxOutputTokens":32}}
+          req=urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(data).encode(),headers={"x-goog-api-key":os.environ["GEMINI_API_KEY"],"Content-Type":"application/json"})
+          start=time.monotonic()
+          try:
+              with urllib.request.urlopen(req,timeout=30) as r:
+                  j=json.load(r)
+                  answer=j["candidates"][0]["content"]["parts"][0]["text"].strip()
+                  print(json.dumps({"http":r.status,"model":model,"latency_ms":round((time.monotonic()-start)*1000),"answer":answer}))
+                  assert answer=="INVENTORY"
+          except urllib.error.HTTPError as e:
+              raise SystemExit("Gemini generation HTTP "+str(e.code))
           PY
       - name: Inspect D1 and Worker permissions without provisioning paid resources
         run: |
